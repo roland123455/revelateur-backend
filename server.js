@@ -26,11 +26,17 @@ app.use(express.urlencoded({ extended: true }));
 
 const PORT = process.env.PORT || 3000;
 const DB_FILE = path.join(__dirname, 'orders.json');
+const EVENTS_FILE = path.join(__dirname, 'events.json');
 
 // --- Stockage très simple en fichier JSON pour ce prototype -------------
 // Pour la production, remplace ceci par une vraie base de données
 // (Postgres, SQLite, MongoDB...). L'important est que ces écritures
 // se fassent côté serveur, jamais depuis le navigateur du client.
+//
+// ⚠️ Sur Render (plan gratuit), le disque est éphémère : ces fichiers
+// peuvent être remis à zéro à chaque redéploiement ou redémarrage du
+// service. Suffisant pour tester, pas pour un vrai événement — pense à
+// migrer vers une vraie base avant un usage réel (voir README).
 function readOrders() {
   if (!fs.existsSync(DB_FILE)) return {};
   return JSON.parse(fs.readFileSync(DB_FILE, 'utf8') || '{}');
@@ -38,6 +44,65 @@ function readOrders() {
 function writeOrders(orders) {
   fs.writeFileSync(DB_FILE, JSON.stringify(orders, null, 2));
 }
+function readEvents() {
+  if (!fs.existsSync(EVENTS_FILE)) return {};
+  return JSON.parse(fs.readFileSync(EVENTS_FILE, 'utf8') || '{}');
+}
+function writeEvents(events) {
+  fs.writeFileSync(EVENTS_FILE, JSON.stringify(events, null, 2));
+}
+function genEventCode() {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let c = '';
+  for (let i = 0; i < 4; i++) c += chars[Math.floor(Math.random() * chars.length)];
+  return c;
+}
+
+// --------------------------------------------------------------------
+// Événements et photos — c'est ce qui remplace le stockage côté
+// navigateur : le photographe et l'invité, sur deux appareils
+// différents, passent tous les deux par ce serveur.
+// --------------------------------------------------------------------
+
+// Créer un événement (utilisé par l'écran Photographe)
+app.post('/api/events', (req, res) => {
+  const { name, price } = req.body;
+  if (!name || !price) return res.status(400).json({ error: 'name et price requis' });
+
+  const events = readEvents();
+  let code;
+  do { code = genEventCode(); } while (events[code]); // évite les collisions
+
+  events[code] = { name, price, photos: [], createdAt: new Date().toISOString() };
+  writeEvents(events);
+  res.json({ code, name, price, photos: [] });
+});
+
+// Récupérer un événement par son code (utilisé par Invité ET par
+// Photographe pour reprendre un événement précédent)
+app.get('/api/events/:code', (req, res) => {
+  const events = readEvents();
+  const event = events[req.params.code.toUpperCase()];
+  if (!event) return res.status(404).json({ error: 'Événement introuvable' });
+  res.json(event);
+});
+
+// Ajouter une photo à un événement (utilisé par l'écran Photographe,
+// une fois par photo importée)
+app.post('/api/events/:code/photos', (req, res) => {
+  const { src } = req.body;
+  if (!src) return res.status(400).json({ error: 'src requis (image en base64)' });
+
+  const events = readEvents();
+  const code = req.params.code.toUpperCase();
+  const event = events[code];
+  if (!event) return res.status(404).json({ error: 'Événement introuvable' });
+
+  const photo = { id: crypto.randomUUID(), src };
+  event.photos.push(photo);
+  writeEvents(events);
+  res.json({ id: photo.id, photoCount: event.photos.length });
+});
 
 // --------------------------------------------------------------------
 // 1) Le front-end appelle cette route quand l'invité clique
